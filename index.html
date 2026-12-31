@@ -8,7 +8,7 @@
   html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14;color:#e2e8f0;
     font-family:system-ui,"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif}
   #view{display:block;width:100%;height:100%;touch-action:none}
-  #info{position:fixed;left:12px;top:12px;max-width:min(300px,calc(100vw - 24px));box-sizing:border-box;
+  #info{position:fixed;left:12px;top:12px;max-width:min(350px,calc(100vw - 24px));box-sizing:border-box;
     padding:10px 14px;border:1px solid #1e293b;border-radius:10px;background:rgba(11,15,20,.88);
     font-size:13px;line-height:1.7}
   #info summary{cursor:pointer;font-weight:600;color:#7dd3fc}
@@ -17,6 +17,12 @@
   #steps .run{color:#facc15} #steps .run::before{content:"… "}
   #steps .ok{color:#bbf7d0}  #steps .ok::before{content:"✓ "}
   #steps .bad{color:#fca5a5} #steps .bad::before{content:"✕ "}
+  #compare{display:none;margin:8px 0 0;border-collapse:collapse;font-size:12px;color:#cbd5e1}
+  #compare th,#compare td{padding:2px 6px 2px 0;text-align:left;font-weight:400;white-space:nowrap}
+  #compare th{color:#64748b}
+  #hint{margin:8px 0 0;color:#94a3b8;font-size:12px}
+  #drop{position:fixed;inset:0;display:none;align-items:center;justify-content:center;pointer-events:none;
+    border:3px dashed #7dd3fc;box-sizing:border-box;background:rgba(11,15,20,.7);font-size:18px}
   #error{display:none;margin-top:8px;color:#fecaca;white-space:pre-wrap;overflow-wrap:anywhere}
   #buttons{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px}
   button{padding:10px 14px;border:1px solid #334155;border-radius:8px;background:#1e293b;color:#e2e8f0;
@@ -37,8 +43,12 @@
     <li id="s-splat">알갱이로 풀기</li>
     <li id="s-size">크기 재기</li>
   </ul>
+  <table id="compare"><thead><tr><th>파일</th><th>크기</th><th>푸는 시간</th><th>알갱이당</th></tr></thead><tbody></tbody></table>
+  <p id="hint">.compressed.ply, .sog, .spz 파일을 화면에 끌어다 놓으면 같은 시점에서 비교할 수 있습니다.</p>
   <div id="error" role="alert"></div>
 </details>
+
+<div id="drop">여기에 놓으면 열립니다</div>
 
 <div id="buttons">
   <button id="flip" disabled>위아래 뒤집기</button>
@@ -60,6 +70,7 @@ const VIEW_FROM  = [0.62, 0.45, 0.78];   // 처음에 장면을 바라보는 방
 /* ================================ */
 
 // Spark가 쓰는 형식 이름은 확장자와 다를 수 있습니다. .sog 는 pcsogszip 입니다.
+// .compressed.ply 는 마지막 확장자가 ply 라서 ply 로 읽습니다.
 const FILE_TYPES = { sog: "pcsogszip", ply: "ply", spz: "spz", splat: "splat", ksplat: "ksplat" };
 
 const $ = id => document.getElementById(id);
@@ -133,29 +144,49 @@ const bytes = await run("s-file",
 
 const stage = new THREE.Group();               // 위아래 뒤집기는 이 묶음을 돌립니다
 scene.add(stage);
-const mesh = await run("s-splat", "파일을 알갱이로 풀지 못했습니다. 파일 형식을 확인해 주세요.", async () => {
-  const fileType = FILE_TYPES[SPLAT_FILE.split(".").pop().toLowerCase()];
-  if (!fileType) throw new Error("모르는 확장자입니다");
-  const mesh = new SPARK.SplatMesh({ fileBytes: bytes, fileType });
-  await mesh.initialized;
-  const count = mesh.packedSplats?.numSplats ?? mesh.numSplats ?? 0;
-  if (!count) throw new Error("알갱이가 0개입니다");
-  // 바닥이 수평이 되도록 세웁니다
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(...FLOOR_UP).normalize(), new THREE.Vector3(0, 1, 0));
-  stage.add(mesh);
-  step("s-splat", "ok", `알갱이로 풀기: ${count.toLocaleString("ko-KR")}개`);
-  return mesh;
-});
+let mesh, levelBox;
 
-const levelBox = await run("s-size", "장면 크기를 재지 못했습니다.", () => {
-  // three.js의 Box3.setFromObject는 알갱이를 못 재므로, Spark에서 위치를 하나씩 받아 똑바로 세운 채로 잽니다
-  const box = new THREE.Box3(), p = new THREE.Vector3();
-  mesh.splats.forEachSplat((i, center) => box.expandByPoint(p.copy(center).applyQuaternion(mesh.quaternion)));
-  if (box.isEmpty()) throw new Error("빈 상자입니다");
-  const s = box.getSize(new THREE.Vector3());
-  step("s-size", "ok", `크기 재기: ${s.x.toFixed(2)} × ${s.y.toFixed(2)} × ${s.z.toFixed(2)}`);
-  return box;
-});
+async function show(name, bytes) {             // 파일 하나를 풀어서 화면에 올립니다. 끌어다 놓은 파일도 여기로 옵니다
+  const size = bytes.length;                   // Spark에 넘기고 나면 길이를 못 잴 수 있어 먼저 적어 둡니다
+  const t = performance.now();
+  const next = await run("s-splat", `${name} 파일을 알갱이로 풀지 못했습니다. 파일 형식을 확인해 주세요.`, async () => {
+    const fileType = FILE_TYPES[name.split(".").pop().toLowerCase()];
+    if (!fileType) throw new Error("모르는 확장자입니다");
+    const m = new SPARK.SplatMesh({ fileBytes: bytes, fileType });
+    await m.initialized;
+    m.count = m.packedSplats?.numSplats ?? m.numSplats ?? 0;
+    if (!m.count) throw new Error("알갱이가 0개입니다");
+    // 바닥이 수평이 되도록 세웁니다
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(...FLOOR_UP).normalize(), new THREE.Vector3(0, 1, 0));
+    step("s-splat", "ok", `알갱이로 풀기: ${m.count.toLocaleString("ko-KR")}개`);
+    return m;
+  });
+  const seconds = (performance.now() - t) / 1000;
+
+  const box = await run("s-size", "장면 크기를 재지 못했습니다.", () => {
+    // three.js의 Box3.setFromObject는 알갱이를 못 재므로, Spark에서 위치를 하나씩 받아 똑바로 세운 채로 잽니다
+    const box = new THREE.Box3(), p = new THREE.Vector3();
+    next.splats.forEachSplat((i, center) => box.expandByPoint(p.copy(center).applyQuaternion(next.quaternion)));
+    if (box.isEmpty()) throw new Error("빈 상자입니다");
+    const s = box.getSize(new THREE.Vector3());
+    step("s-size", "ok", `크기 재기: ${s.x.toFixed(2)} × ${s.y.toFixed(2)} × ${s.z.toFixed(2)}`);
+    return box;
+  });
+
+  // 같은 장면이면 보던 시점을 그대로 둬서 형식만 비교할 수 있게 합니다
+  const slack = box.getSize(new THREE.Vector3()).length() * 0.03;
+  const sameScene = levelBox && box.min.distanceTo(levelBox.min) < slack && box.max.distanceTo(levelBox.max) < slack;
+  if (mesh) { stage.remove(mesh); mesh.dispose(); }   // 새 파일이 준비된 뒤에 앞의 것을 치웁니다
+  mesh = next;
+  levelBox = box;
+  stage.add(mesh);
+  if (!sameScene) placeCamera();
+
+  const row = $("compare").tBodies[0].insertRow();
+  for (const text of [name, `${(size / 1e6).toFixed(1)}MB`, `${seconds.toFixed(1)}초`,
+                      `${(size / next.count).toFixed(2)}바이트`]) row.insertCell().textContent = text;
+  $("compare").style.display = "table";
+}
 
 function placeCamera() {
   controls.enableDamping = false;              // 돌리던 힘이 남아 있으면 먼저 없앱니다
@@ -178,7 +209,7 @@ function placeCamera() {
   controls.update();
   controls.enableDamping = true;
 }
-placeCamera();
+await show(SPLAT_FILE, bytes);
 
 const front = new THREE.Vector3(VIEW_FROM[0], 0, VIEW_FROM[2]).normalize();
 let flipped = false;
@@ -189,6 +220,30 @@ $("flip").onclick = () => {                    // 앞면은 그대로 두고 위
   placeCamera();
 };
 $("home").disabled = $("flip").disabled = false;
+
+let busy = false, over = 0;                    // 끌어다 놓기: 파일은 이 브라우저 안에서만 열리고 어디에도 올라가지 않습니다
+const drop = on => { $("drop").style.display = on ? "flex" : "none"; };
+addEventListener("dragenter", e => { e.preventDefault(); over++; drop(true); });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("dragleave", () => { if (--over <= 0) { over = 0; drop(false); } });
+addEventListener("drop", async e => {
+  e.preventDefault();
+  over = 0;
+  drop(false);
+  const file = e.dataTransfer.files[0];
+  if (!file || busy) return;
+  busy = true;
+  $("info").open = true;
+  $("error").style.display = "none";
+  try {
+    const data = await run("s-file", `${file.name} 파일을 읽지 못했습니다.`,
+      async () => new Uint8Array(await file.arrayBuffer()));
+    step("s-file", "ok", `파일 열기: ${file.name}, ${(data.length / 1e6).toFixed(1)}MB`);
+    await show(file.name, data);
+  } catch (e) { console.warn(e); }             // 이유는 run()이 이미 화면에 적었고, 보던 장면은 그대로 남습니다
+  busy = false;
+});
+
 if (innerWidth < 600) $("info").open = false;  // 폰에서는 장면을 가리지 않게 접습니다
 </script>
 </body>
