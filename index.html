@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>3D 장면 보기</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14;color:#e2e8f0;
+    font-family:system-ui,"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+  #view{display:block;width:100%;height:100%;touch-action:none}
+  #info{position:fixed;left:12px;top:12px;max-width:min(300px,calc(100vw - 24px));box-sizing:border-box;
+    padding:10px 14px;border:1px solid #1e293b;border-radius:10px;background:rgba(11,15,20,.88);
+    font-size:13px;line-height:1.7}
+  #info summary{cursor:pointer;font-weight:600;color:#7dd3fc}
+  #steps{list-style:none;margin:4px 0 0;padding:0;color:#94a3b8}
+  #steps li::before{content:"○ "}
+  #steps .run{color:#facc15} #steps .run::before{content:"… "}
+  #steps .ok{color:#bbf7d0}  #steps .ok::before{content:"✓ "}
+  #steps .bad{color:#fca5a5} #steps .bad::before{content:"✕ "}
+  #error{display:none;margin-top:8px;color:#fecaca;white-space:pre-wrap;overflow-wrap:anywhere}
+  #buttons{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px}
+  button{padding:10px 14px;border:1px solid #334155;border-radius:8px;background:#1e293b;color:#e2e8f0;
+    font:inherit;font-size:14px;cursor:pointer}
+  button:hover{background:#334155}
+  button:disabled{opacity:.45;cursor:default}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<details id="info" open>
+  <summary>진행 상태</summary>
+  <ul id="steps">
+    <li id="s-lib">라이브러리 불러오기</li>
+    <li id="s-render">렌더러 넣기</li>
+    <li id="s-file">파일 받기</li>
+    <li id="s-splat">알갱이로 풀기</li>
+    <li id="s-size">크기 재기</li>
+  </ul>
+  <div id="error" role="alert"></div>
+</details>
+
+<div id="buttons">
+  <button id="flip" disabled>위아래 뒤집기</button>
+  <button id="home" disabled>처음 위치</button>
+</div>
+
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "@sparkjsdev/spark":"https://sparkjs.dev/releases/spark/2.4.0/spark.module.js"
+}}
+</script>
+<script type="module">
+/* ===== 여기만 고치면 됩니다 ===== */
+const SPLAT_FILE = "scene.sog";          // 이 페이지와 같은 폴더에 있는 파일 이름
+const FLOOR_UP   = [0.0720, 0.8816, 0.4665];  // 파일 안에서 바닥이 향하는 위쪽. 이미 똑바르면 [0, 1, 0]
+const VIEW_FROM  = [0.62, 0.45, 0.78];   // 처음에 장면을 바라보는 방향 (소파 앞, 조금 위)
+/* ================================ */
+
+// Spark가 쓰는 형식 이름은 확장자와 다를 수 있습니다. .sog 는 pcsogszip 입니다.
+const FILE_TYPES = { sog: "pcsogszip", ply: "ply", spz: "spz", splat: "splat", ksplat: "ksplat" };
+
+const $ = id => document.getElementById(id);
+function step(id, state, text) {
+  $(id).className = state;
+  if (text) $(id).textContent = text;
+}
+async function run(id, hint, work) {      // 한 단계를 실행하고, 실패하면 이유를 화면에 적습니다
+  step(id, "run");
+  try { return await work(); }
+  catch (e) {
+    step(id, "bad");
+    $("info").open = true;
+    $("error").style.display = "block";
+    $("error").textContent = `${hint}\n(${e?.message ?? e})`;
+    throw e;
+  }
+}
+
+const [THREE, { OrbitControls }, SPARK] = await run("s-lib",
+  "three.js나 Spark를 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.",
+  () => Promise.all([import("three"), import("three/addons/controls/OrbitControls.js"),
+                     import("@sparkjsdev/spark")]));
+step("s-lib", "ok");
+
+const { renderer, scene, camera, controls } = await run("s-render",
+  "이 브라우저에서 3D 화면(WebGL2)을 켜지 못했습니다.", () => {
+    const renderer = new THREE.WebGLRenderer({ canvas: $("view"), antialias: false });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));   // 느린 기기를 위해 제한합니다
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0f14);
+    scene.add(new SPARK.SparkRenderer({ renderer }));          // 빠지면 오류 없이 화면이 까맣습니다
+    const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 1000);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    return { renderer, scene, camera, controls };
+  });
+step("s-render", "ok");
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+
+const bytes = await run("s-file",
+  `${SPLAT_FILE} 파일을 받지 못했습니다. 파일이 같은 폴더에 있는지, http 주소로 열었는지 확인해 주세요.`,
+  async () => {
+    const t = performance.now();
+    const res = await fetch(SPLAT_FILE);
+    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+    const total = Number(res.headers.get("content-length")) || 0;
+    const parts = [];
+    let got = 0;
+    for (const reader = res.body.getReader();;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      got += value.length;
+      step("s-file", "run", `파일 받기 ${(got / 1e6).toFixed(1)}MB` +
+        (total >= got ? ` / ${(total / 1e6).toFixed(1)}MB` : ""));
+    }
+    const data = new Uint8Array(await new Blob(parts).arrayBuffer());
+    step("s-file", "ok",
+      `파일 받기: ${(data.length / 1e6).toFixed(1)}MB, ${((performance.now() - t) / 1000).toFixed(1)}초`);
+    return data;
+  });
+
+const stage = new THREE.Group();               // 위아래 뒤집기는 이 묶음을 돌립니다
+scene.add(stage);
+const mesh = await run("s-splat", "파일을 알갱이로 풀지 못했습니다. 파일 형식을 확인해 주세요.", async () => {
+  const fileType = FILE_TYPES[SPLAT_FILE.split(".").pop().toLowerCase()];
+  if (!fileType) throw new Error("모르는 확장자입니다");
+  const mesh = new SPARK.SplatMesh({ fileBytes: bytes, fileType });
+  await mesh.initialized;
+  const count = mesh.packedSplats?.numSplats ?? mesh.numSplats ?? 0;
+  if (!count) throw new Error("알갱이가 0개입니다");
+  // 바닥이 수평이 되도록 세웁니다
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(...FLOOR_UP).normalize(), new THREE.Vector3(0, 1, 0));
+  stage.add(mesh);
+  step("s-splat", "ok", `알갱이로 풀기: ${count.toLocaleString("ko-KR")}개`);
+  return mesh;
+});
+
+const levelBox = await run("s-size", "장면 크기를 재지 못했습니다.", () => {
+  // three.js의 Box3.setFromObject는 알갱이를 못 재므로, Spark에서 위치를 하나씩 받아 똑바로 세운 채로 잽니다
+  const box = new THREE.Box3(), p = new THREE.Vector3();
+  mesh.splats.forEachSplat((i, center) => box.expandByPoint(p.copy(center).applyQuaternion(mesh.quaternion)));
+  if (box.isEmpty()) throw new Error("빈 상자입니다");
+  const s = box.getSize(new THREE.Vector3());
+  step("s-size", "ok", `크기 재기: ${s.x.toFixed(2)} × ${s.y.toFixed(2)} × ${s.z.toFixed(2)}`);
+  return box;
+});
+
+function placeCamera() {
+  controls.enableDamping = false;              // 돌리던 힘이 남아 있으면 먼저 없앱니다
+  controls.update();
+  stage.updateMatrixWorld(true);
+  const box = levelBox.clone().applyMatrix4(stage.matrixWorld);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const half = THREE.MathUtils.degToRad(camera.fov / 2);
+  const distance = Math.max(size.y / 2, size.x / 2 / camera.aspect) / Math.tan(half);
+  const radius = size.length() / 2;
+  controls.target.copy(center);
+  camera.position.copy(center)
+    .addScaledVector(new THREE.Vector3(...VIEW_FROM).normalize(), distance * 1.1);
+  camera.near = radius / 500;
+  camera.far = radius * 50;
+  camera.updateProjectionMatrix();
+  controls.minDistance = radius * 0.05;
+  controls.maxDistance = radius * 8;
+  controls.update();
+  controls.enableDamping = true;
+}
+placeCamera();
+
+const front = new THREE.Vector3(VIEW_FROM[0], 0, VIEW_FROM[2]).normalize();
+let flipped = false;
+$("home").onclick = placeCamera;
+$("flip").onclick = () => {                    // 앞면은 그대로 두고 위아래만 돌립니다
+  flipped = !flipped;
+  stage.quaternion.setFromAxisAngle(front, flipped ? Math.PI : 0);
+  placeCamera();
+};
+$("home").disabled = $("flip").disabled = false;
+if (innerWidth < 600) $("info").open = false;  // 폰에서는 장면을 가리지 않게 접습니다
+</script>
+</body>
+</html>
